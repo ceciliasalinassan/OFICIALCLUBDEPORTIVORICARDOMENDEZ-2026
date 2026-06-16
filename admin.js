@@ -291,3 +291,276 @@ function bindUI(){
 }
 
 document.addEventListener('DOMContentLoaded', bindUI);
+
+
+/* =========================================================
+   IMPORTAR RESULTADOS DESDE EXCEL
+   Columnas recomendadas: Fecha | Partido | Resultado | Goleadores
+========================================================= */
+function normalizeExcelHeader(value){
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/\s+/g,'')
+    .trim();
+}
+
+function getExcelCell(row, headers, names, fallbackIndex){
+  for(const name of names){
+    const idx = headers.findIndex(h => h.includes(name));
+    if(idx >= 0 && row[idx] !== undefined && row[idx] !== null) return row[idx];
+  }
+  return row[fallbackIndex] ?? '';
+}
+
+function excelDateToText(value){
+  if(value === null || value === undefined) return '';
+  if(typeof value === 'number' && window.XLSX && XLSX.SSF){
+    try{ return XLSX.SSF.format('dd-mm-yyyy', value); }catch(e){}
+  }
+  if(value instanceof Date) return value.toLocaleDateString('es-CL');
+  return String(value).trim();
+}
+
+async function importResultsFromExcelFile(file){
+  if(!file) throw new Error('Selecciona un archivo Excel.');
+  if(!window.XLSX) throw new Error('No se cargó la librería Excel. Revisa conexión a internet.');
+
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, {type:'array', cellDates:true});
+  const firstSheet = workbook.SheetNames[0];
+  if(!firstSheet) throw new Error('El Excel no tiene hojas.');
+
+  const sheet = workbook.Sheets[firstSheet];
+  const rows = XLSX.utils.sheet_to_json(sheet, {header:1, defval:''});
+  if(!rows || rows.length < 2) throw new Error('El Excel debe tener encabezados y al menos una fila.');
+
+  const headers = (rows[0] || []).map(normalizeExcelHeader);
+  const imported = [];
+
+  for(let i=1; i<rows.length; i++){
+    const row = rows[i] || [];
+    if(row.every(v => String(v || '').trim() === '')) continue;
+
+    const fecha = excelDateToText(getExcelCell(row, headers, ['fecha','dia','date'], 0));
+    const partido = String(getExcelCell(row, headers, ['partido','encuentro','rival','match'], 1) || '').trim();
+    const resultado = String(getExcelCell(row, headers, ['resultado','marcador','score'], 2) || '').trim();
+    const goleadores = String(getExcelCell(row, headers, ['goleadores','anotadores','scorers','goles'], 3) || '').trim();
+
+    if(!partido && !resultado) continue;
+    imported.push({date: fecha, match: partido, score: resultado, scorers: goleadores});
+  }
+
+  if(!imported.length) throw new Error('No se encontraron resultados válidos en el Excel.');
+
+  const d = getData();
+  d.results = [...imported, ...(d.results || [])];
+  await saveAll(d);
+  fillAdmin();
+  ok('Resultados importados desde Excel: ' + imported.length);
+}
+
+document.addEventListener('click', async function(e){
+  const btn = e.target.closest('#importResultsExcel');
+  if(!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const file = document.getElementById('resultsExcelFile')?.files?.[0];
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Importando...';
+
+  try{
+    await importResultsFromExcelFile(file);
+  }catch(error){
+    err(error);
+  }finally{
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}, true);
+
+
+/* =========================================================
+   IMPORTADOR OFICIAL PLANILLA RICARDO MÉNDEZ
+   Reconoce columnas: Serie | PJ | G | E | P | GF | GC | DF | PTS
+   Actualiza:
+   - Puntajes / Tabla General
+   - Resultados con resumen de la fecha
+========================================================= */
+function rmNormalizeHeader(value){
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g,'')
+    .replace(/[^a-z0-9]/g,'')
+    .trim();
+}
+
+function rmNumber(value){
+  const n = Number(String(value ?? '').replace(',', '.').trim());
+  return Number.isFinite(n) ? n : 0;
+}
+
+function rmExcelDateToText(value){
+  if(value === null || value === undefined) return '';
+  if(typeof value === 'number' && window.XLSX && XLSX.SSF){
+    try{ return XLSX.SSF.format('dd-mm-yyyy', value); }catch(e){}
+  }
+  if(value instanceof Date) return value.toLocaleDateString('es-CL');
+  return String(value).trim();
+}
+
+function rmReadSheetRows(file){
+  return new Promise((resolve, reject)=>{
+    if(!file) return reject(new Error('Selecciona un archivo Excel.'));
+    if(!window.XLSX) return reject(new Error('No se cargó la librería Excel.'));
+    file.arrayBuffer().then(buffer=>{
+      const workbook = XLSX.read(buffer, {type:'array', cellDates:true});
+      const firstSheet = workbook.SheetNames[0];
+      if(!firstSheet) throw new Error('El Excel no tiene hojas.');
+      const sheet = workbook.Sheets[firstSheet];
+      const rows = XLSX.utils.sheet_to_json(sheet, {header:1, defval:''});
+      resolve({rows, sheetName:firstSheet});
+    }).catch(reject);
+  });
+}
+
+function rmParseOfficialStatsRows(rows){
+  if(!rows || rows.length < 2) throw new Error('El Excel debe tener encabezados y al menos una fila.');
+  const headers = (rows[0] || []).map(rmNormalizeHeader);
+
+  const idx = {
+    serie: headers.findIndex(h => h === 'serie' || h.includes('serie')),
+    pj: headers.findIndex(h => h === 'pj' || h.includes('partidosjugados')),
+    pg: headers.findIndex(h => h === 'g' || h === 'pg' || h.includes('ganados')),
+    pe: headers.findIndex(h => h === 'e' || h === 'pe' || h.includes('empatados')),
+    pp: headers.findIndex(h => h === 'p' || h === 'pp' || h.includes('perdidos')),
+    gf: headers.findIndex(h => h === 'gf' || h.includes('golesfavor')),
+    gc: headers.findIndex(h => h === 'gc' || h.includes('golescontra')),
+    dg: headers.findIndex(h => h === 'df' || h === 'dg' || h.includes('diferencia')),
+    pts: headers.findIndex(h => h === 'pts' || h === 'puntos')
+  };
+
+  const isOfficial = idx.serie >= 0 && idx.pj >= 0 && idx.pts >= 0 && idx.gf >= 0 && idx.gc >= 0;
+  if(!isOfficial) return null;
+
+  const rowsOut = [];
+  let total = null;
+
+  for(let i=1; i<rows.length; i++){
+    const row = rows[i] || [];
+    const serie = String(row[idx.serie] || '').trim();
+    if(!serie) continue;
+
+    const obj = {
+      team: serie,
+      pj: rmNumber(row[idx.pj]),
+      pg: rmNumber(row[idx.pg]),
+      pe: rmNumber(row[idx.pe]),
+      pp: rmNumber(row[idx.pp]),
+      gf: rmNumber(row[idx.gf]),
+      gc: rmNumber(row[idx.gc]),
+      dg: idx.dg >= 0 ? rmNumber(row[idx.dg]) : rmNumber(row[idx.gf]) - rmNumber(row[idx.gc]),
+      pts: rmNumber(row[idx.pts])
+    };
+
+    if(serie.toLowerCase() === 'total'){
+      total = obj;
+    }else{
+      rowsOut.push(obj);
+    }
+  }
+
+  if(!rowsOut.length) throw new Error('No se encontraron series válidas en la planilla.');
+
+  return {rows: rowsOut, total};
+}
+
+function rmParseResultRows(rows){
+  if(!rows || rows.length < 2) throw new Error('El Excel debe tener encabezados y al menos una fila.');
+  const headers = (rows[0] || []).map(rmNormalizeHeader);
+  const find = names => headers.findIndex(h => names.some(n => h.includes(n)));
+  const iFecha = find(['fecha','dia','date']);
+  const iPartido = find(['partido','encuentro','rival','match']);
+  const iResultado = find(['resultado','marcador','score']);
+  const iGoleadores = find(['goleadores','anotadores','scorers','goles']);
+
+  const imported = [];
+  for(let i=1; i<rows.length; i++){
+    const row = rows[i] || [];
+    if(row.every(v => String(v || '').trim() === '')) continue;
+    const fecha = rmExcelDateToText(row[iFecha >= 0 ? iFecha : 0]);
+    const partido = String(row[iPartido >= 0 ? iPartido : 1] || '').trim();
+    const resultado = String(row[iResultado >= 0 ? iResultado : 2] || '').trim();
+    const goleadores = String(row[iGoleadores >= 0 ? iGoleadores : 3] || '').trim();
+    if(!partido && !resultado) continue;
+    imported.push({date: fecha, match: partido, score: resultado, scorers: goleadores});
+  }
+  return imported;
+}
+
+async function importOfficialPlanillaRicardoMendez(file, mode){
+  const {rows, sheetName} = await rmReadSheetRows(file);
+  const official = rmParseOfficialStatsRows(rows);
+  const d = getData();
+
+  if(official){
+    d.standings = d.standings || {};
+    d.standings['TABLA GENERAL'] = official.rows;
+
+    const totalPts = official.total ? official.total.pts : official.rows.reduce((a,b)=>a+(Number(b.pts)||0),0);
+    const totalPJ = official.total ? official.total.pj : official.rows.reduce((a,b)=>a+(Number(b.pj)||0),0);
+    const totalDG = official.total ? official.total.dg : official.rows.reduce((a,b)=>a+(Number(b.dg)||0),0);
+
+    // También crea/actualiza un resumen en Resultados para que aparezca en la sección pública.
+    const resumen = {
+      date: sheetName || new Date().toLocaleDateString('es-CL'),
+      match: 'Resumen general por series',
+      score: `${totalPts} pts · ${totalPJ} PJ · DG ${totalDG}`,
+      scorers: 'Planilla oficial cargada desde Excel'
+    };
+
+    d.results = d.results || [];
+    d.results = [resumen, ...d.results.filter(r => r.match !== 'Resumen general por series')];
+
+    await saveAll(d);
+    fillAdmin();
+    ok(`Planilla oficial importada: ${official.rows.length} series cargadas en Puntajes y resumen en Resultados.`);
+    return;
+  }
+
+  const results = rmParseResultRows(rows);
+  if(!results.length) throw new Error('El Excel no corresponde a resultados ni a la planilla oficial de puntajes.');
+  d.results = [...results, ...(d.results || [])];
+  await saveAll(d);
+  fillAdmin();
+  ok('Resultados importados desde Excel: ' + results.length);
+}
+
+// Reemplaza importador anterior para el botón de Resultados.
+async function importResultsFromExcelFile(file){
+  return importOfficialPlanillaRicardoMendez(file, 'results');
+}
+
+// Botón específico de Puntajes.
+document.addEventListener('click', async function(e){
+  const btn = e.target.closest('#importStandingsExcel');
+  if(!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const file = document.getElementById('standingsExcelFile')?.files?.[0];
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Importando...';
+
+  try{
+    await importOfficialPlanillaRicardoMendez(file, 'standings');
+  }catch(error){
+    err(error);
+  }finally{
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}, true);

@@ -818,3 +818,51 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(loadRealPublicDataFinal, 600);
   });
 })();
+
+
+/* =========================================================
+   RENDER TABLA GENERAL / PUNTAJES DESDE EXCEL
+========================================================= */
+function getSeriesOptionsWithGeneral(d){
+  const base = Array.isArray(SERIES) ? [...SERIES] : [];
+  const keys = Object.keys((d && d.standings) || {});
+  keys.forEach(k=>{ if(!base.includes(k)) base.unshift(k); });
+  if((d?.standings || {})['TABLA GENERAL']){
+    return ['TABLA GENERAL', ...base.filter(x=>x !== 'TABLA GENERAL')];
+  }
+  return base;
+}
+
+function renderCumulativeRowsFromGeneral(d){
+  const tbody = document.getElementById('cumulativeRows');
+  if(!tbody) return;
+  d = d || getData();
+  const rows = (d.standings && d.standings['TABLA GENERAL']) || [];
+  if(!rows.length){
+    tbody.innerHTML = '';
+    return;
+  }
+  const sorted = [...rows].sort((a,b)=>(Number(b.pts)||0)-(Number(a.pts)||0));
+  tbody.innerHTML = sorted.map((x,i)=>`<tr><td>${i+1}</td><td>${x.team||''}</td><td>${x.pj||0}</td><td>${x.pts||0}</td><td>${x.dg||0}</td></tr>`).join('');
+}
+
+// Sobrescribe renderStandings para incluir TABLA GENERAL.
+if(typeof renderStandings === 'function' && !window.__rmRenderStandingsGeneral){
+  window.__rmRenderStandingsGeneral = true;
+  renderStandings = function(){
+    const d=getData(), tbody=document.getElementById('standingsRows'); 
+    if(!tbody) return;
+    const select = document.getElementById('serieSelect');
+    if(select && !select.dataset.loadedGeneral){
+      select.innerHTML = getSeriesOptionsWithGeneral(d).map(s=>`<option>${s}</option>`).join('');
+      select.dataset.loadedGeneral = '1';
+      select.onchange = renderStandings;
+    }
+    const serie = select?.value || (d.standings && d.standings['TABLA GENERAL'] ? 'TABLA GENERAL' : (Array.isArray(SERIES) ? SERIES[0] : ''));
+    const rows=(d.standings&&d.standings[serie])||[];
+    tbody.innerHTML=rows.map((x,i)=>`<tr><td>${i+1}</td><td>${x.team||''}</td><td>${x.pj||0}</td><td>${x.pg||0}</td><td>${x.pe||0}</td><td>${x.pp||0}</td><td>${x.gf||0}</td><td>${x.gc||0}</td><td>${x.dg||0}</td><td>${x.pts||0}</td></tr>`).join('');
+    renderCumulativeRowsFromGeneral(d);
+  }
+}
+
+document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>renderCumulativeRowsFromGeneral(getData()),900));
