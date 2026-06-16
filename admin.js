@@ -512,17 +512,10 @@ async function importOfficialPlanillaRicardoMendez(file, mode){
     const totalPts = official.total ? official.total.pts : official.rows.reduce((a,b)=>a+(Number(b.pts)||0),0);
     const totalPJ = official.total ? official.total.pj : official.rows.reduce((a,b)=>a+(Number(b.pj)||0),0);
     const totalDG = official.total ? official.total.dg : official.rows.reduce((a,b)=>a+(Number(b.dg)||0),0);
-
-    // También crea/actualiza un resumen en Resultados para que aparezca en la sección pública.
-    const resumen = {
-      date: sheetName || new Date().toLocaleDateString('es-CL'),
-      match: 'Resumen general por series',
-      score: `${totalPts} pts · ${totalPJ} PJ · DG ${totalDG}`,
-      scorers: 'Planilla oficial cargada desde Excel'
-    };
-
-    d.results = d.results || [];
-    d.results = [resumen, ...d.results.filter(r => r.match !== 'Resumen general por series')];
+    // IMPORTANTE:
+    // La planilla oficial de puntajes NO debe aparecer en Últimos Resultados.
+    // Solo actualiza Puntajes / Posiciones.
+    d.results = (d.results || []).filter(r => !isWrongStandingResultCard(r));
 
     await saveAll(d);
     fillAdmin();
@@ -557,6 +550,81 @@ document.addEventListener('click', async function(e){
 
   try{
     await importOfficialPlanillaRicardoMendez(file, 'standings');
+  }catch(error){
+    err(error);
+  }finally{
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}, true);
+
+
+/* =========================================================
+   FIX DEFINITIVO: PLANILLA DE PUNTAJES NO VA A RESULTADOS
+========================================================= */
+function rmOfficialSeriesNames(){
+  return [
+    'Super Senior','Senior 35','1° Infantil','1º Infantil','2° Infantil','2º Infantil',
+    'Peques','Juveniles','Serie de Oro','Serie Damas','Senior','Primera Adultos',
+    'Segunda Adultos','Honor','Platinos','Serie Oro','Primera Infantil','Segunda Infantil',
+    'TOTAL','Total'
+  ];
+}
+
+function isWrongStandingResultCard(r){
+  if(!r) return false;
+  const match = String(r.match || '').trim().toLowerCase();
+  const score = String(r.score || '').trim();
+  const date = String(r.date || '').trim();
+  const series = rmOfficialSeriesNames().map(x=>x.toLowerCase());
+  const looksLikeSeries = series.some(s => match === s || match.includes(s));
+  const scoreLooksNumeric = /^[0-9]+$/.test(score) || /^[0-9]+\s*$/.test(score);
+  const dateLooksNumeric = /^[0-9]+$/.test(date);
+  return looksLikeSeries || (scoreLooksNumeric && dateLooksNumeric);
+}
+
+if(typeof importOfficialPlanillaRicardoMendez === 'function' && !window.__fixPlanillaSoloPuntajes){
+  window.__fixPlanillaSoloPuntajes = true;
+  const oldImportOfficialPlanillaRicardoMendez = importOfficialPlanillaRicardoMendez;
+
+  importOfficialPlanillaRicardoMendez = async function(file, mode){
+    const before = getData();
+    const beforeResults = Array.isArray(before.results) ? before.results.filter(r => !isWrongStandingResultCard(r) && r.match !== 'Resumen general por series') : [];
+
+    await oldImportOfficialPlanillaRicardoMendez(file, mode);
+
+    const after = getData();
+    const officialRows = after.standings && after.standings['TABLA GENERAL'];
+
+    if(officialRows && officialRows.length){
+      after.results = beforeResults;
+      await saveAll(after);
+      fillAdmin();
+      ok('Planilla cargada solo en Puntajes/Posiciones. Resultados limpiados correctamente.');
+    }
+  }
+}
+
+// Botón de limpieza manual por seguridad
+async function cleanWrongResultsFromStandings(){
+  const d = getData();
+  d.results = (d.results || []).filter(r => !isWrongStandingResultCard(r) && r.match !== 'Resumen general por series');
+  await saveAll(d);
+  fillAdmin();
+  ok('Resultados limpiados: se eliminaron tarjetas creadas por planilla de puntajes.');
+}
+
+
+document.addEventListener('click', async function(e){
+  const btn = e.target.closest('#cleanWrongResults');
+  if(!btn) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const old = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Limpiando...';
+  try{
+    await cleanWrongResultsFromStandings();
   }catch(error){
     err(error);
   }finally{

@@ -866,3 +866,34 @@ if(typeof renderStandings === 'function' && !window.__rmRenderStandingsGeneral){
 }
 
 document.addEventListener('DOMContentLoaded',()=>setTimeout(()=>renderCumulativeRowsFromGeneral(getData()),900));
+
+
+/* =========================================================
+   FILTRO PÚBLICO: PUNTAJES NO APARECEN EN RESULTADOS
+========================================================= */
+function isWrongStandingResultCardPublic(r){
+  if(!r) return false;
+  const match = String(r.match || '').trim().toLowerCase();
+  const score = String(r.score || '').trim();
+  const date = String(r.date || '').trim();
+  const series = [
+    'super senior','senior 35','1° infantil','1º infantil','2° infantil','2º infantil',
+    'peques','juveniles','serie de oro','serie damas','senior','primera adultos',
+    'segunda adultos','honor','platinos','serie oro','primera infantil','segunda infantil',
+    'total','resumen general por series'
+  ];
+  return series.some(s => match === s || match.includes(s)) || (/^[0-9]+$/.test(score) && /^[0-9]+$/.test(date));
+}
+
+if(typeof renderPublic === 'function' && !window.__filterWrongResultsCardsPublic){
+  window.__filterWrongResultsCardsPublic = true;
+  const oldRenderPublicFilterResults = renderPublic;
+  renderPublic = function(){
+    const d = getData();
+    if(d && Array.isArray(d.results)){
+      d.results = d.results.filter(r => !isWrongStandingResultCardPublic(r));
+      try{ saveData(d); }catch(e){}
+    }
+    oldRenderPublicFilterResults();
+  }
+}
